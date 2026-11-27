@@ -187,3 +187,7 @@ open it in a browser: it uses made-up data from `mock.js` (`?setup` shows the se
 ## License
 
 MIT
+
+## Author
+
+Built by [Hassan Aziz](https://hassandev.me).
