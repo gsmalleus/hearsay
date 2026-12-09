@@ -33,7 +33,10 @@ type State struct {
 	HotkeyName       string     `json:"hotkeyName"`
 	HotkeyLine       string     `json:"hotkeyLine"`
 	HotkeyError      string     `json:"hotkeyError"`
+	EscCancel        bool       `json:"escCancel"` // press Esc while listening to cancel
 	Paste            bool       `json:"paste"`
+	InputMode        string     `json:"inputMode"`      // "restore", "type", or "paste"
+	HistoryOn        bool       `json:"historyOn"`      // keep recent dictations locally
 	StatsOn          bool       `json:"statsOn"`        // dictations are counted for the Stats page
 	PasteForcedOff   bool       `json:"pasteForcedOff"` // HEARSAY_PASTE=0
 	Autostart        bool       `json:"autostart"`
@@ -100,7 +103,10 @@ func (api *API) State() State {
 		KeyboardID:       a.cfg.Keyboard,
 		Hotkey:           spec,
 		HotkeyLine:       g.hotkeyLine,
+		EscCancel:        a.cfg.escCancelOn(),
 		Paste:            a.paste,
+		InputMode:        a.cfg.inputMode(),
+		HistoryOn:        a.cfg.historyOn(),
 		StatsOn:          a.cfg.statsOn(),
 		PasteForcedOff:   os.Getenv("HEARSAY_PASTE") == "0",
 		Autostart:        on,
@@ -424,6 +430,16 @@ func (api *API) SetHotkey(spec string) error {
 	return g.updateConfig(func(c *config) { c.Hotkey = spec })
 }
 
+// SetEscCancel enables or disables cancelling an active dictation with a single Esc press.
+func (api *API) SetEscCancel(on bool) error {
+	if err := api.g.updateConfig(func(c *config) { c.EscCancel = &on }); err != nil {
+		return err
+	}
+	st, _ := trayDisplay()
+	api.g.syncCancelEsc(st)
+	return nil
+}
+
 // PauseHotkey turns the hotkey off while the window records a new one, so pressing the
 // current one there doesn't start a dictation.
 func (api *API) PauseHotkey(pause bool) {
@@ -437,8 +453,11 @@ func (api *API) PauseHotkey(pause bool) {
 	}
 	if pause {
 		unregisterHotkeys()
+		unregisterCancelEsc()
 	} else {
 		g.setHotkey(g.a.startHotkey())
+		st, _ := trayDisplay()
+		g.syncCancelEsc(st)
 	}
 }
 
@@ -448,6 +467,49 @@ func (api *API) SetPaste(on bool) error {
 		return err
 	}
 	a.paste = on && os.Getenv("HEARSAY_PASTE") != "0"
+	return nil
+}
+
+func (api *API) SetInputMode(mode string) error {
+	switch mode {
+	case inputModeRestore, inputModeType, inputModePaste:
+	default:
+		return fmt.Errorf("unknown input mode %q", mode)
+	}
+	return api.g.updateConfig(func(c *config) { c.InputMode = mode })
+}
+
+func (api *API) SetHistory(on bool) error {
+	if err := api.g.updateConfig(func(c *config) { c.History = &on }); err != nil {
+		return err
+	}
+	api.g.syncTrayHistory()
+	return nil
+}
+
+func (api *API) History() ([]HistoryItem, error) {
+	return loadHistory()
+}
+
+func (api *API) CopyHistory(text string) error {
+	return copyText(text)
+}
+
+func (api *API) DeleteHistory(id int64) error {
+	if err := deleteHistoryItem(id); err != nil {
+		return err
+	}
+	api.g.syncTrayHistory()
+	api.g.wails.Event.Emit("history")
+	return nil
+}
+
+func (api *API) ClearHistory() error {
+	if err := clearHistory(); err != nil {
+		return err
+	}
+	api.g.syncTrayHistory()
+	api.g.wails.Event.Emit("history")
 	return nil
 }
 
@@ -623,7 +685,10 @@ func (api *API) report() string {
 	if s.HotkeyError != "" {
 		line("hotkey error", s.HotkeyError)
 	}
+	line("esc cancel", s.EscCancel)
 	line("paste", s.Paste)
+	line("input mode", s.InputMode)
+	line("history", s.HistoryOn)
 	line("start at login", s.Autostart)
 	line("status", s.Status.State+" "+s.Status.Detail)
 	if s.Status.LastError != "" {
